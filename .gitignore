@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.env
+.env.*
+!.env.example
+
+# État des plugins de l'agent, créé quand une commande part de ce dossier.
+.mimosa/
+.video_agent/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
