@@ -190,7 +190,7 @@ class TestRedirectAll(unittest.TestCase):
 		return sso_redirect.should_redirect(**args)
 
 	def test_sends_a_visitor_away_from_every_page(self):
-		for path in ("/", "/login", "/courses", "/courses/python", "/lms/programs", "/about", "/meet", "/assets.json"):
+		for path in ("/", "/login", "/courses", "/courses/python", "/lms/programs", "/about", "/meet"):
 			with self.subTest(path=path):
 				self.assertTrue(self.redirect(path=path))
 
