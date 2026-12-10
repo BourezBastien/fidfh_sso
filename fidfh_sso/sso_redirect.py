@@ -31,6 +31,14 @@ ATTEMPT_COOKIE = "fidfh_sso_attempt"
 ATTEMPT_GRACE = 60
 RETURN_GRACE = 30
 
+# Réglage de site « sso_logout_end_session » : à la déconnexion, la session du
+# fournisseur se ferme aussi (end_session_url).
+END_SESSION_SETTING = "sso_logout_end_session"
+END_SESSION_PATH = "/protocol/openid-connect/logout"
+# Page du site où revenir après la déconnexion du fournisseur.
+LOGOUT_RETURN_PATH = "/login"
+REDIRECT_CODES = (301, 302, 303, 307, 308)
+
 
 def normalize_path(path: str) -> str:
 	"""Chemin sans barre finale ; la racine reste « / »."""
@@ -160,13 +168,56 @@ def note_logout():
 	frappe.local.flags.fidfh_logout = True
 
 
+def end_session_url(issuer: str, client_id: str, return_to: str) -> str:
+	"""Adresse qui ferme la session du fournisseur, puis revient au site
+	(RP-Initiated Logout ; documentation Keycloak, « OIDC Logout »).
+
+	Frappe ne garde pas le jeton d'identité que réclame Keycloak pour fermer la
+	session sans confirmation : le fournisseur demande donc un clic (« Logout »)
+	quand une session existe, et rend la main aussitôt sinon. « client_id » lui
+	permet de vérifier l'adresse de retour, qu'il refuse pour un autre site.
+	"""
+	issuer = (issuer or "").strip().rstrip("/")
+	if not issuer or urlsplit(issuer).scheme not in ALLOWED_SCHEMES:
+		raise ValueError("adresse du fournisseur absente, ou non http(s)")
+	if not (client_id or "").strip():
+		raise ValueError("identifiant du client absent")
+	if not return_to or urlsplit(return_to).scheme not in ALLOWED_SCHEMES:
+		raise ValueError("adresse de retour non http(s)")
+	query = urlencode({"client_id": client_id.strip(), "post_logout_redirect_uri": return_to})
+	return f"{issuer}{END_SESSION_PATH}?{query}"
+
+
+def end_session_target(return_to: str) -> str | None:
+	"""Adresse de déconnexion du fournisseur pour ce site, ou None si elle ne
+	peut pas être construite (fournisseur absent, désactivé, sans adresse)."""
+	import frappe
+
+	provider = get_provider()
+	if not provider or not frappe.db.get_value("Social Login Key", provider, "enable_social_login"):
+		return None
+	values = frappe.db.get_value("Social Login Key", provider, ["base_url", "client_id"])
+	try:
+		return end_session_url(values[0], values[1], return_to)
+	except (TypeError, ValueError):
+		return None
+
+
 def mark_on_response(response, request):
 	"""Hook after_request : pose les cookies de garde, après une déconnexion et
-	au retour du fournisseur."""
+	au retour du fournisseur ; à la déconnexion, renvoie vers celle du
+	fournisseur quand le site le demande (« sso_logout_end_session »)."""
 	import frappe
 
 	if frappe.local.flags.fidfh_logout:
 		set_short_cookie(response, request, LOGOUT_COOKIE, LOGOUT_GRACE)
+		# La session du site est fermée ; celle du fournisseur, non : un passage
+		# sur le site au-delà de la minute rouvrirait une session sans mot de
+		# passe. Le navigateur part donc fermer celle-ci, puis revient.
+		if frappe.conf.get(END_SESSION_SETTING) and response.status_code in REDIRECT_CODES:
+			target = end_session_target(frappe.utils.get_url(LOGOUT_RETURN_PATH))
+			if target:
+				response.headers["Location"] = target
 	if normalize_path(request.path) == callback_path(get_provider()):
 		set_short_cookie(response, request, ATTEMPT_COOKIE, RETURN_GRACE)
 

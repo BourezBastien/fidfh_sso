@@ -8,7 +8,7 @@ import os
 import secrets
 import unittest
 
-from fidfh_sso import sso_redirect, setup_oidc
+from fidfh_sso import access, sso_redirect, setup_oidc
 from fidfh_sso.setup_oidc import SetupError
 
 PATHS = ("/login", "/")
@@ -170,6 +170,56 @@ class TestReadSettings(unittest.TestCase):
 	def test_names_the_missing_variable(self):
 		with self.assertRaisesRegex(SetupError, "SSO_CLIENT_SECRET"):
 			setup_oidc.read_settings({"SSO_ISSUER_URL": ISSUER, "SSO_CLIENT_ID": "lms"})
+
+
+class TestRequiredGroups(unittest.TestCase):
+	MAPPING = {"lms-student": "FIDFH Student", "formations": "FIDFH Staff"}
+
+	def test_the_setting_wins(self):
+		conf = {access.REQUIRED_SETTING: ["a", "b"], access.PROFILES_SETTING: self.MAPPING}
+		self.assertEqual(access.required_groups(conf), ["a", "b"])
+
+	def test_an_explicit_empty_list_lets_everyone_in(self):
+		self.assertEqual(access.required_groups({access.REQUIRED_SETTING: []}), [])
+
+	def test_without_the_setting_the_mapping_decides(self):
+		self.assertEqual(access.required_groups({access.PROFILES_SETTING: self.MAPPING}), ["lms-student", "formations"])
+
+	def test_a_single_group_is_a_list(self):
+		self.assertEqual(access.required_groups({access.REQUIRED_SETTING: "a"}), ["a"])
+
+	def test_nothing_required_without_settings(self):
+		self.assertEqual(access.required_groups({}), [])
+		self.assertEqual(access.required_groups({access.PROFILES_SETTING: "pas un objet"}), [])
+
+	def test_refuses_only_when_something_is_required(self):
+		self.assertFalse(access.is_refused([], []))
+		self.assertFalse(access.is_refused([], None))
+		self.assertTrue(access.is_refused([], ["a"]))
+		self.assertTrue(access.is_refused(["other"], ["a", "b"]))
+		self.assertFalse(access.is_refused(["b", "other"], ["a", "b"]))
+		self.assertTrue(access.is_refused(None, ["a"]))
+
+
+class TestEndSessionUrl(unittest.TestCase):
+	def test_returns_to_the_site_after_the_provider_logout(self):
+		self.assertEqual(
+			sso_redirect.end_session_url(ISSUER + "/", "frappe_public", "https://lms.fidfh.org/login"),
+			"https://id.fidfh.org/realms/fidfh-public/protocol/openid-connect/logout"
+			"?client_id=frappe_public&post_logout_redirect_uri=https%3A%2F%2Flms.fidfh.org%2Flogin",
+		)
+
+	def test_refuses_what_cannot_be_used(self):
+		for issuer, client, back in (
+			("", "c", "https://lms.fidfh.org/login"),
+			("id.fidfh.org/realms/r", "c", "https://lms.fidfh.org/login"),
+			(ISSUER, " ", "https://lms.fidfh.org/login"),
+			(ISSUER, "c", "/login"),
+			(ISSUER, "c", "javascript:alert(1)"),
+			(ISSUER, "c", None),
+		):
+			with self.subTest(issuer=issuer, client=client, back=back), self.assertRaises(ValueError):
+				sso_redirect.end_session_url(issuer, client, back)
 
 
 if __name__ == "__main__":

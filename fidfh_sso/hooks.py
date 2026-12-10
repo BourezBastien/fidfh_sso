@@ -17,10 +17,16 @@ after_migrate = ["fidfh_sso.setup_oidc.setup"]
 
 # Les groupes du fournisseur deviennent des Role Profile (fidfh_sso.roles).
 # C'est le hook qui reçoit les claims de la connexion ; on_session_creation
-# n'en reçoit pas.
-on_social_login = ["fidfh_sso.roles.sync_role_profiles"]
+# n'en reçoit pas. Avant, un compte qui n'appartient à aucun groupe requis ne
+# se connecte pas (fidfh_sso.access) : l'exception arrête Frappe avant
+# l'ouverture de la session.
+on_social_login = [
+	"fidfh_sso.access.refuse_without_group",
+	"fidfh_sso.roles.sync_role_profiles",
+]
 
 # Après une déconnexion, les pages à départ direct s'affichent pendant une
-# minute au lieu de repartir vers le fournisseur.
+# minute au lieu de repartir vers le fournisseur ; et, quand le site le
+# demande (« sso_logout_end_session »), la session du fournisseur se ferme.
 on_logout = ["fidfh_sso.sso_redirect.note_logout"]
 after_request = ["fidfh_sso.sso_redirect.mark_on_response"]

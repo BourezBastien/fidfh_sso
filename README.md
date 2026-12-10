@@ -1,7 +1,7 @@
 # fidfh_sso
 
 App Frappe d'un site qui ne se connecte que par Keycloak. Elle ne modifie aucune
-ligne du code officiel et fait trois choses :
+ligne du code officiel et fait cinq choses :
 
 1. Un visiteur qui demande `/login` ou la page d'accueil part directement vers
    Keycloak, sans cliquer sur « Login with Keycloak ».
@@ -11,6 +11,9 @@ ligne du code officiel et fait trois choses :
    ancien nom de domaine.
 3. À chaque connexion, les groupes Keycloak de l'utilisateur deviennent ses
    Role Profile Frappe.
+4. Un compte qui n'appartient à aucun groupe requis par le site ne se connecte
+   pas.
+5. Quand le site le demande, se déconnecter ferme aussi la session Keycloak.
 
 Écrite et testée avec Frappe 16.64.0. Les références de code sont prises sur
 cette version (branche `version-16`) : à les contrôler à chaque montée de
@@ -201,9 +204,38 @@ conteneur (`Role Profiles of … not updated`) : ils sont à surveiller.
 | `sso_redirect_paths` | pages d'où un visiteur part vers Keycloak. Une liste vide les retire toutes | `/login` et `/` |
 | `sso_role_profiles` | correspondance groupe → Role Profile | aucune synchronisation |
 | `sso_groups_claim` | claim qui annonce les groupes | `groups` |
+| `sso_required_groups` | groupes qui ouvrent ce site (voir 4.) | ceux de la correspondance, sinon aucun |
+| `sso_logout_end_session` | la déconnexion ferme aussi la session Keycloak | faux |
 
 Frappe garde ces réglages en mémoire 60 s : après un changement,
 `bench --site <site> clear-cache` puis relancer les processus web.
+
+## 4. Comptes sans groupe requis
+
+Keycloak sait connecter n'importe quel compte du realm ; un site, lui, ne
+s'adresse pas à tous. `fidfh_sso.access` ferme le site à qui n'appartient à
+aucun groupe requis, à chaque connexion : aucune session n'est ouverte, et la
+connexion répond « Ce compte n'a pas accès à cette application. »
+
+```json
+{
+  "sso_required_groups": ["lms-student", "formations"]
+}
+```
+
+| Configuration du site | Groupes requis |
+|---|---|
+| `sso_required_groups` est présent | sa liste ; l'utilisateur doit appartenir à l'un d'eux |
+| `sso_required_groups` vaut `[]` | aucun : tout compte du realm entre |
+| absent, `sso_role_profiles` présent | les groupes de la correspondance : ce sont déjà ceux qui donnent un rôle |
+| absents tous les deux | aucun : tout compte du realm entre |
+
+Un groupe retiré dans Keycloak ferme donc le site à la connexion suivante. La
+session déjà ouverte, elle, vit jusqu'à son terme : Keycloak ne prévient pas
+Frappe. `Guest` et `Administrator` ne sont jamais refusés par ce chemin.
+
+Le contrôle porte sur la réponse du fournisseur, pas sur le jeton d'identité :
+Frappe ne le transmet pas aux hooks.
 
 ## La déconnexion
 
@@ -216,13 +248,20 @@ L'app pose donc un cookie de 60 s à chaque déconnexion. Pendant ce délai, `/`
 et `/login` s'affichent pour un visiteur. Il faut cliquer sur le bouton pour
 repartir.
 
-**Limite restante** : la session Keycloak n'est pas fermée. Tant qu'elle vit
-(réglages du realm : 30 min d'inactivité par défaut), un passage sur `/` ou
-`/login` au-delà de la minute, ou un clic sur le bouton, rouvre une session
-sans mot de passe. Sur un ordinateur partagé, une vraie déconnexion doit aussi
-fermer la session Keycloak. Frappe ne garde pas le jeton qu'exige Keycloak pour
-cela (« End Session » avec `id_token_hint`) : c'est une décision à prendre côté
-Keycloak, pas le rôle de cette app.
+**Fermer aussi la session Keycloak.** Avec `"sso_logout_end_session": true`
+dans `site_config.json`, la réponse de déconnexion renvoie le navigateur à
+Keycloak (`…/protocol/openid-connect/logout`, avec l'identifiant du client et
+l'adresse de retour `/login`), puis Keycloak revient au site. Frappe ne garde
+pas le jeton d'identité que Keycloak exige pour fermer la session sans
+demande : quand une session existe, Keycloak montre sa page « Logging out » et
+demande un clic sur « Logout » ; sans session, il revient aussitôt. Sur un
+ordinateur partagé, c'est le seul réglage qui empêche la personne suivante de
+rouvrir une session sans mot de passe.
+
+Sans ce réglage, la limite reste : la session Keycloak n'est pas fermée. Tant
+qu'elle vit (réglages du realm : 30 min d'inactivité par défaut), un passage
+sur `/` ou `/login` au-delà de la minute, ou un clic sur le bouton, rouvre une
+session sans mot de passe.
 
 ## Sortie de secours
 
@@ -240,9 +279,9 @@ Keycloak, pas le rôle de cette app.
 | Hook | Rôle | Reçu par le hook |
 |---|---|---|
 | `before_request` | renvoie `/` et `/login` vers Keycloak | rien : la requête est dans `frappe.request` |
-| `after_request` | pose le cookie de garde au retour et après une déconnexion | la réponse et la requête |
+| `after_request` | pose le cookie de garde au retour et après une déconnexion ; renvoie à la déconnexion de Keycloak quand le site le demande | la réponse et la requête |
 | `after_migrate` | règle la clé de connexion et `host_name` | rien : l'environnement du conteneur |
-| `on_social_login` | attribue les Role Profile | `user`, `provider`, `claims` |
+| `on_social_login` | refuse un compte sans groupe requis, puis attribue les Role Profile | `user`, `provider`, `claims` |
 | `on_logout` | signale la déconnexion à `after_request` | rien |
 
 Deux autres points ont été écartés :
