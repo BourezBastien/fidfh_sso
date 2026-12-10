@@ -172,6 +172,68 @@ class TestReadSettings(unittest.TestCase):
 			setup_oidc.read_settings({"SSO_ISSUER_URL": ISSUER, "SSO_CLIENT_ID": "lms"})
 
 
+class TestRedirectAll(unittest.TestCase):
+	OPEN = sso_redirect.DEFAULT_OPEN_PREFIXES
+
+	def redirect(self, **changes):
+		args = {
+			"path": "/courses",
+			"method": "GET",
+			"is_guest": True,
+			"bypass": False,
+			"guarded": False,
+			"paths": PATHS,
+			"open_prefixes": self.OPEN,
+			"redirect_all": True,
+		}
+		args.update(changes)
+		return sso_redirect.should_redirect(**args)
+
+	def test_sends_a_visitor_away_from_every_page(self):
+		for path in ("/", "/login", "/courses", "/courses/python", "/lms/programs", "/about", "/meet", "/assets.json"):
+			with self.subTest(path=path):
+				self.assertTrue(self.redirect(path=path))
+
+	def test_leaves_technical_paths_alone(self):
+		for path in (
+			"/api/method/ping",
+			"/api/method/frappe.integrations.oauth2_logins.login_via_keycloak",
+			"/assets/js/app.js",
+			"/.well-known/openid-configuration",
+			"/files/a.png",
+			"/socket.io/",
+			"/service-worker.js",
+		):
+			with self.subTest(path=path):
+				self.assertFalse(self.redirect(path=path))
+
+	def test_a_page_declared_open_stays_open(self):
+		ouvert = self.OPEN + ("/meet",)
+		self.assertFalse(self.redirect(path="/meet", open_prefixes=ouvert))
+		self.assertFalse(self.redirect(path="/meet/salle", open_prefixes=ouvert))
+		self.assertFalse(self.redirect(path="/meet/salle/", open_prefixes=ouvert))
+		# Un préfixe, pas un début de nom.
+		self.assertTrue(self.redirect(path="/meetings", open_prefixes=ouvert))
+
+	def test_the_bypass_parameter_keeps_only_the_login_page(self):
+		self.assertFalse(self.redirect(path="/login", bypass=True))
+		self.assertFalse(self.redirect(path="/login/", bypass=True))
+		for path in ("/", "/courses"):
+			with self.subTest(path=path):
+				self.assertTrue(self.redirect(path=path, bypass=True))
+
+	def test_leaves_writes_and_signed_in_visitors_alone(self):
+		self.assertFalse(self.redirect(method="POST"))
+		self.assertFalse(self.redirect(is_guest=False))
+		self.assertFalse(self.redirect(guarded=True))
+
+	def test_without_the_setting_only_listed_pages_redirect(self):
+		args = {"path": "/courses", "method": "GET", "is_guest": True, "bypass": False, "guarded": False, "paths": PATHS}
+		self.assertFalse(sso_redirect.should_redirect(**args))
+		args["path"] = "/login"
+		self.assertTrue(sso_redirect.should_redirect(**args))
+
+
 class TestRequiredGroups(unittest.TestCase):
 	MAPPING = {"lms-student": "FIDFH Student", "formations": "FIDFH Staff"}
 

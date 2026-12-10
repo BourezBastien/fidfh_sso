@@ -4,7 +4,8 @@ App Frappe d'un site qui ne se connecte que par Keycloak. Elle ne modifie aucune
 ligne du code officiel et fait cinq choses :
 
 1. Un visiteur qui demande `/login` ou la page d'accueil part directement vers
-   Keycloak, sans cliquer sur « Login with Keycloak ».
+   Keycloak, sans cliquer sur « Login with Keycloak » ; le site peut demander
+   que toute page en fasse autant.
 2. Après chaque `bench migrate`, la clé de connexion et l'adresse publique du
    site reprennent la valeur de l'environnement du conteneur. Rien ne se corrige
    à la main dans Frappe, et l'URI de redirection ne porte ni `:8000` ni un
@@ -64,6 +65,20 @@ connexion : une cible sur un autre site est remplacée par `/desk`
 
 Tous les apps d'un même site partagent la page `/login` : LMS, Raven et le Desk
 sont couverts par ce seul réglage.
+
+**Tout le site derrière Keycloak.** Par défaut, seules `/` et `/login` partent :
+une autre page demandée par un visiteur s'affiche, comme Frappe la sert aux
+invités. Avec `"sso_redirect_all": true` dans `site_config.json`, toute page
+demandée en lecture part vers Keycloak, et le visiteur revient à la page
+demandée. Restent hors redirection :
+
+- les chemins techniques `/assets`, `/api`, `/.well-known`, `/files`,
+  `/socket.io` et `/service-worker.js` ;
+- ceux que le site déclare ouverts, `"sso_open_paths": ["/meet"]` : un préfixe et
+  ses descendants (un lien d'invité de visio, une page de présentation) ;
+- les écritures (`POST`, `PUT`…), qui n'ouvrent de session par aucun moyen ;
+- la page `/login` demandée avec `?no_sso=1` : elle n'offre qu'un bouton vers
+  Keycloak. Sur toute autre page, le paramètre est sans effet.
 
 **Pourquoi une app, et pas une règle du reverse proxy.** L'URL de départ n'est
 pas fixe : Frappe y met un jeton `state` à usage unique, créé à chaque tentative
@@ -202,6 +217,8 @@ conteneur (`Role Profiles of … not updated`) : ils sont à surveiller.
 |---|---|---|
 | `sso_provider` | nom du `Social Login Key` visé | `keycloak`, déclaré dans `hooks.py` |
 | `sso_redirect_paths` | pages d'où un visiteur part vers Keycloak. Une liste vide les retire toutes | `/login` et `/` |
+| `sso_redirect_all` | toute page d'un visiteur part vers Keycloak, hors chemins techniques et ouverts | faux |
+| `sso_open_paths` | chemins laissés aux visiteurs avec `sso_redirect_all` (préfixes) | aucun |
 | `sso_role_profiles` | correspondance groupe → Role Profile | aucune synchronisation |
 | `sso_groups_claim` | claim qui annonce les groupes | `groups` |
 | `sso_required_groups` | groupes qui ouvrent ce site (voir 4.) | ceux de la correspondance, sinon aucun |
@@ -265,7 +282,8 @@ session sans mot de passe.
 
 ## Sortie de secours
 
-- **Voir la page de connexion de Frappe** : `/login?no_sso=1`.
+- **Voir la page de connexion de Frappe** : `/login?no_sso=1` (avec
+  `sso_redirect_all`, le paramètre ne sert qu'à cette page).
 - **Couper le départ direct sur un site** :
   `bench --site <site> execute frappe.installer.update_site_config --kwargs '{"key": "sso_redirect_paths", "value": []}'`,
   puis `bench --site <site> clear-cache` et relancer les processus web. Pour le

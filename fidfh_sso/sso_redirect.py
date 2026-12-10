@@ -19,6 +19,22 @@ BYPASS_PARAM = "no_sso"
 REDIRECT_URI_PATH = "/api/method/frappe.integrations.oauth2_logins.login_via_{provider}"
 ALLOWED_SCHEMES = ("http", "https")
 
+# Réglage de site « sso_redirect_all » : toute page demandée en lecture par un
+# visiteur part vers le fournisseur. Restent seuls ouverts les chemins
+# techniques (DEFAULT_OPEN_PREFIXES) et ceux que le site déclare ouverts
+# (« sso_open_paths » : un lien d'invité, une page de présentation).
+ALL_SETTING = "sso_redirect_all"
+OPEN_SETTING = "sso_open_paths"
+# Ressources, API, découverte, fichiers, socket, agent de service : d'aucune page.
+DEFAULT_OPEN_PREFIXES = (
+	"/assets",
+	"/api",
+	"/.well-known",
+	"/files",
+	"/socket.io",
+	"/service-worker.js",
+)
+
 # Cookie de courte durée posé après une déconnexion.
 LOGOUT_COOKIE = "fidfh_logged_out"
 LOGOUT_GRACE = 60
@@ -51,19 +67,44 @@ def wants_bypass(value) -> bool:
 	return value not in (None, "", "0", "false")
 
 
-def should_redirect(*, path: str, method: str, is_guest: bool, bypass: bool, guarded: bool, paths) -> bool:
+def is_open(path: str, prefixes) -> bool:
+	"""Le chemin est-il l'un de ces préfixes, ou un de leurs descendants ?"""
+	return any(path == prefix or path.startswith(prefix + "/") for prefix in prefixes)
+
+
+def should_redirect(
+	*,
+	path: str,
+	method: str,
+	is_guest: bool,
+	bypass: bool,
+	guarded: bool,
+	paths,
+	open_prefixes=(),
+	redirect_all: bool = False,
+) -> bool:
 	"""Dit si une requête doit partir vers le fournisseur.
 
-	Une page listée, demandée en lecture par un visiteur, sans contournement et
-	sans cookie de garde. Ni les API, ni les assets, ni les fichiers connus, ni
-	les utilisateurs connectés ne sont touchés.
+	Une page demandée en lecture par un visiteur, sans cookie de garde. Ni les
+	API, ni les assets, ni les fichiers connus, ni les écritures, ni les
+	utilisateurs connectés ne sont touchés.
+
+	Sans « redirect_all », seules les pages listées (« paths ») partent, et le
+	paramètre de contournement laisse celle-ci s'afficher. Avec lui, toute page
+	part, sauf un chemin ouvert (« open_prefixes ») ; le paramètre de
+	contournement ne garde alors que la page de connexion, qui n'offre qu'un
+	bouton vers le fournisseur.
 	"""
 	path = normalize_path(path)
-	if path.startswith(NEVER_REDIRECT_PREFIXES) or path not in paths:
+	if path.startswith(NEVER_REDIRECT_PREFIXES) or method not in ("GET", "HEAD"):
 		return False
-	if method not in ("GET", "HEAD"):
+	if not is_guest or guarded:
 		return False
-	return is_guest and not bypass and not guarded
+	if redirect_all:
+		return not is_open(path, open_prefixes) and not (bypass and path == "/login")
+	if path not in paths:
+		return False
+	return not bypass
 
 
 def ensure_response_type(url: str) -> str:
@@ -87,6 +128,24 @@ def redirect_paths() -> tuple[str, ...]:
 	if "sso_redirect_paths" in frappe.conf:
 		return tuple(normalize_path(path) for path in frappe.conf.sso_redirect_paths)
 	return DEFAULT_REDIRECT_PATHS
+
+
+def redirect_all() -> bool:
+	"""Le site renvoie-t-il le visiteur de toute page (« sso_redirect_all ») ?"""
+	import frappe
+
+	return bool(frappe.conf.get(ALL_SETTING))
+
+
+def open_prefixes() -> tuple[str, ...]:
+	"""Chemins laissés aux visiteurs : les chemins techniques, et ceux que le site
+	déclare ouverts (« sso_open_paths »)."""
+	import frappe
+
+	declared = frappe.conf.get(OPEN_SETTING) or []
+	if isinstance(declared, str):
+		declared = [declared]
+	return DEFAULT_OPEN_PREFIXES + tuple(normalize_path(path) for path in declared if isinstance(path, str))
 
 
 def callback_path(provider: str) -> str:
@@ -128,11 +187,13 @@ def get_authorize_url(provider, redirect_to) -> str | None:
 
 def redirect_to_sso():
 	"""Hook before_request : un visiteur qui demande /login ou la page d'accueil
-	part directement vers le fournisseur d'identité.
+	part directement vers le fournisseur d'identité ; avec « sso_redirect_all »,
+	toute page à l'exception des chemins ouverts, et il revient à la page demandée.
 
 	La page s'affiche quand même avec « ?no_sso=1 », dans la minute qui suit une
-	déconnexion, et à la sortie d'une tentative de connexion. Si le fournisseur
-	n'est pas configuré ou désactivé, il ne se passe rien.
+	déconnexion, et à la sortie d'une tentative de connexion (avec
+	« sso_redirect_all », le paramètre ne garde que la page de connexion). Si le
+	fournisseur n'est pas configuré ou désactivé, il ne se passe rien.
 
 	Toujours un 302, jamais un 301 : un 301 reste dans le cache du navigateur.
 	"""
@@ -141,6 +202,7 @@ def redirect_to_sso():
 	from werkzeug.wrappers import Response
 
 	request = frappe.request
+	tout = redirect_all()
 	if not should_redirect(
 		path=request.path,
 		method=request.method,
@@ -148,10 +210,16 @@ def redirect_to_sso():
 		bypass=wants_bypass(request.args.get(BYPASS_PARAM)),
 		guarded=bool(request.cookies.get(LOGOUT_COOKIE) or request.cookies.get(ATTEMPT_COOKIE)),
 		paths=redirect_paths(),
+		open_prefixes=open_prefixes() if tout else (),
+		redirect_all=tout,
 	):
 		return
 
-	target = get_authorize_url(provider=get_provider(), redirect_to=request.args.get("redirect-to"))
+	# La page demandée, pour y revenir après la connexion.
+	target = get_authorize_url(
+		provider=get_provider(),
+		redirect_to=request.args.get("redirect-to") or (request.path if tout else None),
+	)
 	if target:
 		response = Response(status=302, headers={"Location": target})
 		set_short_cookie(response, request, ATTEMPT_COOKIE, ATTEMPT_GRACE)
