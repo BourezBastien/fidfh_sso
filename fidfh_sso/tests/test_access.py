@@ -13,13 +13,18 @@ class TestRefuseWithoutGroup(FrappeTestCase):
 
 	def setUp(self):
 		super().setUp()
+		# Les réglages de l'app sont retirés : chaque test pose ceux qu'il éprouve,
+		# quel que soit le site qui porte les tests (vu au rodage : un site qui lit
+		# ses groupes dans un autre claim refusait un compte que le test admet).
 		self.saved = {
 			key: frappe.conf.pop(key, None)
-			for key in (access.REQUIRED_SETTING, access.PROFILES_SETTING)
+			for key in (access.REQUIRED_SETTING, access.PROFILES_SETTING, access.GROUPS_CLAIM_SETTING, "sso_provider")
 		}
 		self.addCleanup(self.restore)
 
 	def restore(self):
+		for key in self.saved:
+			frappe.conf.pop(key, None)
 		for key, value in self.saved.items():
 			if value is not None:
 				frappe.conf[key] = value

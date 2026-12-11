@@ -35,8 +35,12 @@ DEFAULT_OPEN_PREFIXES = (
 	"/service-worker.js",
 )
 
-# Cookie de courte durée posé après une déconnexion.
+# Cookie de courte durée posé après une déconnexion. Sa valeur dit où l'on en
+# est : « 1 », le site vient de fermer sa session ; « 2 », le fournisseur a été
+# prié de fermer la sienne.
 LOGOUT_COOKIE = "fidfh_logged_out"
+LOGOUT_JUST_OUT = "1"
+LOGOUT_SESSION_ENDED = "2"
 LOGOUT_GRACE = 60
 
 # Cookie de courte durée posé au départ vers le fournisseur, puis une seconde
@@ -105,6 +109,39 @@ def should_redirect(
 	if path not in paths:
 		return False
 	return not bypass
+
+
+def should_end_session(
+	*,
+	path: str,
+	method: str,
+	is_guest: bool,
+	logged_out: str | None,
+	enabled: bool,
+	paths,
+	open_prefixes=(),
+	redirect_all: bool = False,
+) -> bool:
+	"""Dit si la demande doit partir fermer la session du fournisseur : la
+	première page d'où un visiteur part vers lui, dans la minute qui suit une
+	déconnexion du site, quand le site le demande (« sso_logout_end_session »).
+
+	Le cookie de déconnexion vaut alors « 1 ». Au passage il passe à « 2 » :
+	au retour du fournisseur, la page s'affiche, sans repartir — sinon tout
+	repartirait sans fin tant que le fournisseur garde sa session.
+	"""
+	if not enabled or logged_out != LOGOUT_JUST_OUT:
+		return False
+	return should_redirect(
+		path=path,
+		method=method,
+		is_guest=is_guest,
+		bypass=False,
+		guarded=False,
+		paths=paths,
+		open_prefixes=open_prefixes,
+		redirect_all=redirect_all,
+	)
 
 
 def ensure_response_type(url: str) -> str:
@@ -195,6 +232,12 @@ def redirect_to_sso():
 	« sso_redirect_all », le paramètre ne garde que la page de connexion). Si le
 	fournisseur n'est pas configuré ou désactivé, il ne se passe rien.
 
+	Dans la minute qui suit une déconnexion, si le site demande la fin de la
+	session du fournisseur (« sso_logout_end_session »), la première page d'où
+	l'on part vers lui y envoie le navigateur une fois (should_end_session) :
+	Frappe répond à la déconnexion par un objet, sans renvoi — c'est la page
+	suivante, celle de connexion, qui mène au fournisseur.
+
 	Toujours un 302, jamais un 301 : un 301 reste dans le cache du navigateur.
 	"""
 	import frappe
@@ -203,6 +246,22 @@ def redirect_to_sso():
 
 	request = frappe.request
 	tout = redirect_all()
+	if should_end_session(
+		path=request.path,
+		method=request.method,
+		is_guest=frappe.session.user == "Guest",
+		logged_out=request.cookies.get(LOGOUT_COOKIE),
+		enabled=bool(frappe.conf.get(END_SESSION_SETTING)),
+		paths=redirect_paths(),
+		open_prefixes=open_prefixes() if tout else (),
+		redirect_all=tout,
+	):
+		target = end_session_target(frappe.utils.get_url(LOGOUT_RETURN_PATH))
+		if target:
+			response = Response(status=302, headers={"Location": target})
+			set_short_cookie(response, request, LOGOUT_COOKIE, LOGOUT_GRACE, value=LOGOUT_SESSION_ENDED)
+			raise HTTPException(response=response)
+
 	if not should_redirect(
 		path=request.path,
 		method=request.method,
@@ -273,27 +332,30 @@ def end_session_target(return_to: str) -> str | None:
 
 def mark_on_response(response, request):
 	"""Hook after_request : pose les cookies de garde, après une déconnexion et
-	au retour du fournisseur ; à la déconnexion, renvoie vers celle du
-	fournisseur quand le site le demande (« sso_logout_end_session »)."""
+	au retour du fournisseur ; une réponse de déconnexion qui renvoie ailleurs
+	mène à la sienne quand le site le demande (« sso_logout_end_session »)."""
 	import frappe
 
 	if frappe.local.flags.fidfh_logout:
 		set_short_cookie(response, request, LOGOUT_COOKIE, LOGOUT_GRACE)
 		# La session du site est fermée ; celle du fournisseur, non : un passage
 		# sur le site au-delà de la minute rouvrirait une session sans mot de
-		# passe. Le navigateur part donc fermer celle-ci, puis revient.
+		# passe. Frappe répond à la déconnexion par un objet, sans renvoi : la
+		# page suivante part fermer celle-ci (redirect_to_sso). Une réponse qui
+		# renvoie déjà ailleurs — une page du site — y part d'elle-même.
 		if frappe.conf.get(END_SESSION_SETTING) and response.status_code in REDIRECT_CODES:
 			target = end_session_target(frappe.utils.get_url(LOGOUT_RETURN_PATH))
 			if target:
 				response.headers["Location"] = target
+				set_short_cookie(response, request, LOGOUT_COOKIE, LOGOUT_GRACE, value=LOGOUT_SESSION_ENDED)
 	if normalize_path(request.path) == callback_path(get_provider()):
 		set_short_cookie(response, request, ATTEMPT_COOKIE, RETURN_GRACE)
 
 
-def set_short_cookie(response, request, name: str, max_age: int):
+def set_short_cookie(response, request, name: str, max_age: int, value: str = LOGOUT_JUST_OUT):
 	response.set_cookie(
 		name,
-		"1",
+		value,
 		max_age=max_age,
 		secure=request.scheme == "https",
 		httponly=True,

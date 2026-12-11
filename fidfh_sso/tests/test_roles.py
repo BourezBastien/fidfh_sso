@@ -43,7 +43,12 @@ class TestRoleProfiles(FrappeTestCase):
 
 	def setUp(self):
 		frappe.set_user("Administrator")
-		self.saved_mapping = frappe.conf.pop(roles.PROFILES_SETTING, None)
+		# Les réglages de l'app sont retirés : chaque test pose ceux qu'il éprouve,
+		# quel que soit le site qui porte les tests.
+		self.saved_mapping = {
+			key: frappe.conf.pop(key, None)
+			for key in (roles.PROFILES_SETTING, roles.GROUPS_CLAIM_SETTING, "sso_provider")
+		}
 		frappe.conf[roles.PROFILES_SETTING] = MAPPING
 		self.addCleanup(self.restore_mapping)
 
@@ -52,10 +57,10 @@ class TestRoleProfiles(FrappeTestCase):
 		self.addCleanup(frappe.delete_doc, "User", self.user, force=1)
 
 	def restore_mapping(self):
-		if self.saved_mapping is None:
-			frappe.conf.pop(roles.PROFILES_SETTING, None)
-		else:
-			frappe.conf[roles.PROFILES_SETTING] = self.saved_mapping
+		for key, value in self.saved_mapping.items():
+			frappe.conf.pop(key, None)
+			if value is not None:
+				frappe.conf[key] = value
 
 	def sync(self, groups, user=None, provider="keycloak"):
 		roles.sync_role_profiles(user or self.user, provider, {"groups": groups})

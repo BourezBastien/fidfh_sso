@@ -48,16 +48,34 @@ class TestRedirectOnSite(FrappeTestCase):
 		cls.key = key
 
 	def setUp(self):
+		# Les réglages de l'app sont retirés : chaque test pose ceux qu'il éprouve,
+		# quel que soit le site qui porte les tests (vu au rodage : quatre erreurs
+		# sur un site réglé « sso_redirect_all », par des tests du mode par défaut).
 		self.saved = {
-			key: frappe.conf.pop(key, None) for key in ("sso_provider", "sso_redirect_paths")
+			key: frappe.conf.pop(key, None)
+			for key in (
+				"sso_provider",
+				"sso_redirect_paths",
+				sso_redirect.ALL_SETTING,
+				sso_redirect.OPEN_SETTING,
+				sso_redirect.END_SESSION_SETTING,
+			)
 		}
 		self.addCleanup(self.restore_settings)
 		frappe.conf.sso_provider = PROVIDER
 		frappe.set_user("Guest")
 		self.addCleanup(frappe.set_user, "Administrator")
 		frappe.local.flags.fidfh_logout = False
+		# Frappe de développement lit, à l'adresse d'autorisation, un cookie de
+		# liaison de la connexion (CookieManager) : hors requête, il n'en a pas.
+		if getattr(frappe.local, "cookie_manager", None) is None:
+			frappe.local.cookie_manager = frappe.auth.CookieManager()
+			self.addCleanup(setattr, frappe.local, "cookie_manager", None)
 
 	def restore_settings(self):
+		frappe.conf.pop(sso_redirect.END_SESSION_SETTING, None)
+		frappe.conf.pop(sso_redirect.ALL_SETTING, None)
+		frappe.conf.pop(sso_redirect.OPEN_SETTING, None)
 		for key, value in self.saved.items():
 			if value is not None:
 				frappe.conf[key] = value
@@ -99,6 +117,10 @@ class TestRedirectOnSite(FrappeTestCase):
 		response = self.departure("/login?redirect-to=/lms/courses")
 		state = parse_qs(urlsplit(response.headers["Location"]).query)["state"][0]
 		target = frappe.cache.get_value(f"{OAUTH_LOGIN_FLOW_CACHE_PREFIX}:{state}")
+		# Frappe de développement y garde un objet (adresse de retour et liaison
+		# de la connexion), la branche stable la seule adresse.
+		if isinstance(target, dict):
+			target = target.get("redirect_to")
 		self.assertTrue(target.endswith("/lms/courses"), target)
 
 	def test_shows_the_page_when_asked(self):
@@ -151,7 +173,47 @@ class TestRedirectOnSite(FrappeTestCase):
 		set_request(method="POST", path="/api/method/logout")
 		response = Response()
 		sso_redirect.mark_on_response(response, frappe.request)
-		self.assertIn(f"{LOGOUT_COOKIE}=", self.cookies_of(response))
+		self.assertIn(f"{LOGOUT_COOKIE}={sso_redirect.LOGOUT_JUST_OUT}", self.cookies_of(response))
+
+	def test_after_a_logout_the_login_page_leaves_once_to_end_the_provider_session(self):
+		frappe.conf.sso_logout_end_session = True
+		response = self.departure("/login", headers={"Cookie": f"{LOGOUT_COOKIE}={sso_redirect.LOGOUT_JUST_OUT}"})
+
+		self.assertEqual(response.status_code, 302)
+		url = urlsplit(response.headers["Location"])
+		self.assertEqual(f"{url.scheme}://{url.netloc}{url.path}", ISSUER + "/protocol/openid-connect/logout")
+		query = parse_qs(url.query)
+		self.assertEqual(query["client_id"], ["test-client"])
+		self.assertTrue(query["post_logout_redirect_uri"][0].endswith("/login"))
+		self.assertIn(f"{LOGOUT_COOKIE}={sso_redirect.LOGOUT_SESSION_ENDED}", self.cookies_of(response))
+
+	def test_back_from_the_provider_the_login_page_is_shown(self):
+		frappe.conf.sso_logout_end_session = True
+		self.visit("/login", headers={"Cookie": f"{LOGOUT_COOKIE}={sso_redirect.LOGOUT_SESSION_ENDED}"})
+
+	def test_after_a_logout_a_deep_page_leaves_too_when_the_whole_site_is(self):
+		frappe.conf.sso_redirect_all = True
+		frappe.conf.sso_logout_end_session = True
+		response = self.departure("/courses", headers={"Cookie": f"{LOGOUT_COOKIE}={sso_redirect.LOGOUT_JUST_OUT}"})
+		self.assertIn(ISSUER + "/protocol/openid-connect/logout", response.headers["Location"])
+
+	def test_a_logout_leaves_signed_in_visitors_alone(self):
+		frappe.conf.sso_logout_end_session = True
+		frappe.set_user("Administrator")
+		self.visit("/login", headers={"Cookie": f"{LOGOUT_COOKIE}={sso_redirect.LOGOUT_JUST_OUT}"})
+
+	def test_a_logout_leaves_the_page_shown_when_the_site_keeps_the_provider_session(self):
+		self.visit("/login", headers={"Cookie": f"{LOGOUT_COOKIE}={sso_redirect.LOGOUT_JUST_OUT}"})
+
+	def test_a_logout_that_redirects_leaves_toward_the_provider(self):
+		frappe.conf.sso_logout_end_session = True
+		frappe.local.flags.fidfh_logout = True
+		set_request(method="POST", path="/api/method/logout")
+		response = Response(status=302, headers={"Location": "/login"})
+		sso_redirect.mark_on_response(response, frappe.request)
+
+		self.assertTrue(response.headers["Location"].startswith(ISSUER + "/protocol/openid-connect/logout?"))
+		self.assertIn(f"{LOGOUT_COOKIE}={sso_redirect.LOGOUT_SESSION_ENDED}", self.cookies_of(response))
 
 	def test_marks_the_return_from_the_provider(self):
 		set_request(method="GET", path=callback_path(PROVIDER), query_string="code=c&state=s")

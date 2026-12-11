@@ -234,6 +234,46 @@ class TestRedirectAll(unittest.TestCase):
 		self.assertTrue(sso_redirect.should_redirect(**args))
 
 
+class TestShouldEndSession(unittest.TestCase):
+	JUST_OUT = sso_redirect.LOGOUT_JUST_OUT
+	ENDED = sso_redirect.LOGOUT_SESSION_ENDED
+
+	def end_session(self, **changes):
+		args = {
+			"path": "/login",
+			"method": "GET",
+			"is_guest": True,
+			"logged_out": self.JUST_OUT,
+			"enabled": True,
+			"paths": PATHS,
+			"open_prefixes": sso_redirect.DEFAULT_OPEN_PREFIXES,
+			"redirect_all": True,
+		}
+		args.update(changes)
+		return sso_redirect.should_end_session(**args)
+
+	def test_leaves_once_after_a_logout_when_the_site_asks_for_it(self):
+		for path in ("/login", "/", "/courses"):
+			with self.subTest(path=path):
+				self.assertTrue(self.end_session(path=path))
+
+	def test_the_step_is_taken_once(self):
+		for valeur in (self.ENDED, "", None, "autre"):
+			with self.subTest(valeur=valeur):
+				self.assertFalse(self.end_session(logged_out=valeur))
+
+	def test_nothing_without_the_setting(self):
+		self.assertFalse(self.end_session(enabled=False))
+
+	def test_only_the_pages_that_leave_for_the_provider(self):
+		self.assertFalse(self.end_session(method="POST"))
+		self.assertFalse(self.end_session(is_guest=False))
+		self.assertFalse(self.end_session(path="/api/method/ping"))
+		self.assertFalse(self.end_session(path="/meet/salle", open_prefixes=sso_redirect.DEFAULT_OPEN_PREFIXES + ("/meet",)))
+		self.assertFalse(self.end_session(path="/courses", redirect_all=False, paths=PATHS))
+		self.assertTrue(self.end_session(path="/login", redirect_all=False, paths=PATHS))
+
+
 class TestRequiredGroups(unittest.TestCase):
 	MAPPING = {"lms-student": "FIDFH Student", "formations": "FIDFH Staff"}
 

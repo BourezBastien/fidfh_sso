@@ -52,7 +52,7 @@ Après une modification de `hooks.py` dans un bench en service :
 |---|---|
 | `/`, `/login`, `/login?redirect-to=…`, en visiteur | 302 vers Keycloak ; au retour, le visiteur se retrouve sur la page demandée |
 | `/login?no_sso=1` | la page de connexion de Frappe, avec son bouton Keycloak |
-| `/`, `/login` dans la minute qui suit une déconnexion | la page demandée, sans repartir |
+| `/`, `/login` dans la minute qui suit une déconnexion | la page demandée, sans repartir ; la première d'entre elles part une fois fermer la session Keycloak quand le site le demande (`sso_logout_end_session`) |
 | `/`, `/login` au retour d'une tentative qui n'a pas ouvert de session | la page demandée, sans repartir |
 | fournisseur absent ou désactivé | la page demandée |
 | `/api/…`, `/assets/…`, `/.well-known/…` | sans changement, quel que soit le réglage |
@@ -256,24 +256,35 @@ Frappe ne le transmet pas aux hooks.
 
 ## La déconnexion
 
-Frappe ferme sa propre session et renvoie vers sa page d'accueil. Il ne
-prévient pas Keycloak, dont la session reste ouverte. Sans garde, le passage sur
-`/` ou `/login` repartirait vers Keycloak, qui renverrait un code sans
-redemander le mot de passe : l'utilisateur serait reconnecté aussitôt.
+Frappe ferme sa propre session ; il ne prévient pas Keycloak, dont la session
+reste ouverte. Sans garde, le passage sur `/` ou `/login` repartirait vers
+Keycloak, qui renverrait un code sans redemander le mot de passe :
+l'utilisateur serait reconnecté aussitôt.
 
-L'app pose donc un cookie de 60 s à chaque déconnexion. Pendant ce délai, `/`
-et `/login` s'affichent pour un visiteur. Il faut cliquer sur le bouton pour
+L'app pose donc un cookie de 60 s à chaque déconnexion. Pendant ce délai, les
+pages s'affichent pour un visiteur. Il faut cliquer sur le bouton pour
 repartir.
 
 **Fermer aussi la session Keycloak.** Avec `"sso_logout_end_session": true`
-dans `site_config.json`, la réponse de déconnexion renvoie le navigateur à
-Keycloak (`…/protocol/openid-connect/logout`, avec l'identifiant du client et
-l'adresse de retour `/login`), puis Keycloak revient au site. Frappe ne garde
-pas le jeton d'identité que Keycloak exige pour fermer la session sans
-demande : quand une session existe, Keycloak montre sa page « Logging out » et
-demande un clic sur « Logout » ; sans session, il revient aussitôt. Sur un
-ordinateur partagé, c'est le seul réglage qui empêche la personne suivante de
-rouvrir une session sans mot de passe.
+dans `site_config.json`, la première page demandée après la déconnexion part
+une fois fermer la session Keycloak (`…/protocol/openid-connect/logout`, avec
+l'identifiant du client et l'adresse de retour `/login`), puis Keycloak revient
+au site. Frappe ne garde pas le jeton d'identité que Keycloak exige pour fermer
+la session sans demande : quand une session existe, Keycloak montre sa page
+« Logging out » et demande un clic sur « Logout » ; sans session, il revient
+aussitôt. Sur un ordinateur partagé, c'est le seul réglage qui empêche la
+personne suivante de rouvrir une session sans mot de passe.
+
+Le passage a lieu sur la page suivante, pas sur la réponse de déconnexion :
+Frappe répond à `POST /api/method/logout` par un objet, sans renvoi ; c'est le
+navigateur qui va ensuite à `/login` (`frappe.logout`,
+`frappe/public/js/frappe/utils/logout.js`), et cette page qui part vers
+Keycloak. Le cookie de déconnexion passe alors de `1` à `2` : au retour,
+`/login` s'affiche, sans repartir — sans cela, la page repartirait vers
+Keycloak tant que sa session serait vivante. Une réponse de déconnexion qui
+renvoie déjà ailleurs (une page du site) est menée de même à la déconnexion de
+Keycloak. Avant la version 0.5.1, l'app ne traitait que ce second cas, que
+Frappe ne produit plus : la session Keycloak restait ouverte.
 
 Sans ce réglage, la limite reste : la session Keycloak n'est pas fermée. Tant
 qu'elle vit (réglages du realm : 30 min d'inactivité par défaut), un passage
@@ -296,8 +307,8 @@ session sans mot de passe.
 
 | Hook | Rôle | Reçu par le hook |
 |---|---|---|
-| `before_request` | renvoie `/` et `/login` vers Keycloak | rien : la requête est dans `frappe.request` |
-| `after_request` | pose le cookie de garde au retour et après une déconnexion ; renvoie à la déconnexion de Keycloak quand le site le demande | la réponse et la requête |
+| `before_request` | renvoie `/` et `/login` vers Keycloak ; après une déconnexion, une fois vers la déconnexion de Keycloak | rien : la requête est dans `frappe.request` |
+| `after_request` | pose le cookie de garde au retour et après une déconnexion ; une réponse de déconnexion qui renvoie ailleurs mène à celle de Keycloak quand le site le demande | la réponse et la requête |
 | `after_migrate` | règle la clé de connexion et `host_name` | rien : l'environnement du conteneur |
 | `on_social_login` | refuse un compte sans groupe requis, puis attribue les Role Profile | `user`, `provider`, `claims` |
 | `on_logout` | signale la déconnexion à `after_request` | rien |
